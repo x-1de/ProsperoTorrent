@@ -1,0 +1,23 @@
+# Build tools, shared by install-deps.sh (WSL) and the Dockerfile
+bash
+ca-certificates
+clang-18
+cmake
+curl
+file
+g++
+git
+libssl-dev
+lld-18
+llvm-18
+make
+ninja-build
+patch
+perl
+pkg-config
+python3
+unzip
+wget
+xz-utils
+zip
+libclang-rt-18-dev

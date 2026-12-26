@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>ProsperoTorrent</title>
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="backdrop" aria-hidden="true"></div>
+<div id="app" hidden>
+  <nav id="rail" class="rail"></nav>
+  <main id="main" tabindex="-1">
+    <header class="top"><h1 id="title"></h1><div id="status" class="status" role="status"></div></header>
+    <div id="notice"></div>
+    <section id="view"></section>
+  </main>
+  <footer id="hints" class="hints" aria-hidden="true"></footer>
+</div>
+<div id="gate" class="gate" hidden></div>
+<div id="dialogs"></div>
+<div id="toasts" class="toasts" role="alert"></div>
+<noscript>ProsperoTorrent needs JavaScript.</noscript>
+<script src="/i18n.js"></script>
+<script src="/navigation.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
