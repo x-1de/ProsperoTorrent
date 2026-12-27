@@ -11,7 +11,7 @@
 #include "core/util.hpp"
 
 // Development build. Everything lives below $PT_HOME; $PT_FAKE_FREE_FILE lets tests
-// simulate a full disk.
+// simulate a full disk, $PT_FAKE_TILE (a folder) stands in for the console's app list.
 namespace pt::platform {
 
 static std::string home() {
@@ -56,7 +56,14 @@ void notify(const std::string& text) { std::fprintf(stderr, "[notify] %s\n", tex
 void set_thread_name(const char* n) { ::prctl(PR_SET_NAME, n, 0, 0, 0); }
 void keep_awake() {}
 bool open_browser(const std::string&) { return false; }
-bool tile_supported() { return false; }
-void install_tile(int) { throw Error(501, "not_supported", "the home screen tile exists only on the PS5"); }
+bool tile_supported() { return std::getenv("PT_FAKE_TILE") != nullptr; }
+bool tile_present() { return tile_supported() && exists(std::string(std::getenv("PT_FAKE_TILE")) + "/param.json"); }
+void install_tile(int port) {
+  if (!tile_supported()) throw Error(501, "not_supported", "the tile exists only on the PS5");
+  std::string dir = std::getenv("PT_FAKE_TILE");
+  if (exists(dir + "/crash")) ::_exit(139);
+  if (exists(dir + "/fail")) throw Error(502, "tile_failed", "simulated", {{"native", "0x80990001"}});
+  write_file_atomic(dir + "/param.json", tile_param(port));
+}
 
 }  // namespace pt::platform

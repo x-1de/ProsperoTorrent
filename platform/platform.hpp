@@ -30,9 +30,12 @@ void keep_awake();                        // resets the idle timer while downloa
 bool open_browser(const std::string& url);
 std::vector<std::string> lan_addresses();
 
-// Home-screen tile that opens the web UI. Registered through the system's own
-// installer service, only when the user asks for it.
+// Tile in the console's Media section that opens the web UI. Registered through the
+// system's own installer service. core/media_tile decides when.
+inline constexpr char kTileTitleId[] = "PTOR00001";
+std::string tile_param(int port);         // the tile's param.json
 bool tile_supported();
+bool tile_present();                      // false after the user deleted it
 void install_tile(int port);
 
 }  // namespace pt::platform

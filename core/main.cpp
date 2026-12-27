@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include "config/config.hpp"
+#include "core/media_tile.hpp"
 #include "core/version.hpp"
 #include "diagnostics/log.hpp"
 #include "diagnostics/run_state.hpp"
@@ -77,7 +78,8 @@ static int run() {
     RunState::stage("starting the web server");
     Installer installer(state, platform::homebrew_dir(), config);
     Auth auth(state + "/sessions.json");
-    Services services{config, engine, installer, auth, run_state, [](const std::string& r) { std::lock_guard<std::mutex> l(g_mu); g_quit = r; }};
+    MediaTile tile(state);
+    Services services{config, engine, installer, auth, run_state, tile, [](const std::string& r) { std::lock_guard<std::mutex> l(g_mu); g_quit = r; }};
     auto web = std::make_unique<WebServer>(services);
     web->start();
 
@@ -85,6 +87,8 @@ static int run() {
     std::string url = "http://" + (addrs.empty() ? std::string("127.0.0.1") : addrs[0]) + ":" + std::to_string(web->port()) + "/";
     log::info("web", "listening on port " + std::to_string(web->port()));
     platform::notify(std::string(PT_NAME) + "\n" + url + "\nCode: " + auth.code());
+    RunState::stage("adding the tile to the Media section");
+    tile.ensure(web->port());
     RunState::stage("opening the browser");
     if (!std::getenv("PT_NO_BROWSER")) platform::open_browser("http://127.0.0.1:" + std::to_string(web->port()) + "/");
 

@@ -154,7 +154,7 @@ struct WebServer::Impl {
             {"storages", Sandbox::storages(c.reserve_mb)},
             {"previousExit", s.run.previous_exit()}, {"previousUnclean", s.run.previous_unclean()}, {"safeMode", s.run.safe_mode()},
             {"services", {{"websrv", port_open_locally(8080)}, {"payloadManager", port_open_locally(8084)}}},
-            {"tile", platform::tile_supported()}};
+            {"tile", s.tile.state()}};
   }
 
   void routes() {
@@ -306,7 +306,7 @@ struct WebServer::Impl {
       res.set_content(text, "text/plain; charset=utf-8");
       return json(json::value_t::discarded);
     });
-    post("/api/system/tile", [this](auto&, auto&) { platform::install_tile(s.config.get().web_port); return json{{"ok", true}}; });
+    post("/api/system/tile", [this](auto&, auto&) { s.tile.add(s.config.get().web_port); return json{{"ok", true}}; });
     post("/api/system/quit", [this](auto&, auto&) { s.quit("requested in the interface"); return json{{"ok", true}}; });
   }
 };

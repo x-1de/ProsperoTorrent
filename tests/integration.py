@@ -18,10 +18,10 @@ def lan_ip():
 
 
 class App:
-    def __init__(self, port, home=None, fake_free=True, settings=None):
+    def __init__(self, port, home=None, fake_free=True, settings=None, env=None):
         self.port, self.home = port, home or tempfile.mkdtemp(prefix="ptit-")
         self.free = os.path.join(self.home, "free")
-        self.env = dict(os.environ, PT_HOME=self.home, PT_NO_BROWSER="1")
+        self.env = dict(os.environ, PT_HOME=self.home, PT_NO_BROWSER="1", **(env or {}))
         if fake_free:
             self.env["PT_FAKE_FREE_FILE"] = self.free
             self.set_free(100 << 30)
@@ -619,6 +619,52 @@ class Robust(Case):
         self.assertEqual(a.torrent(tid)["problem"], "bad_resume")
         a.post("/api/torrents/%s/remove" % tid)
         self.assertEqual(a.stop(), 0)
+
+    def test_media_tile(self):
+        d = tempfile.mkdtemp(prefix="pttile-")
+        self.addCleanup(shutil.rmtree, d, True)
+        a = App(self.PORT + 3, env={"PT_FAKE_TILE": d})
+        self.addCleanup(a.close)
+        param, state = d + "/param.json", lambda: a.get("/api/diagnostics")["tile"]
+        def restart():
+            self.assertEqual(a.stop(), 0)
+            a.start()
+        a_said = lambda text: a.output().count(text)
+        def settled(want):  # the tile is added just after the page opens
+            for _ in range(50):
+                if state() == want: return
+                time.sleep(.1)
+            self.assertEqual(state(), want)
+        settled("added")
+        p = json.load(open(param))
+        self.assertEqual((p["titleId"], p["applicationCategoryType"], p["deeplinkUri"]), ("PTOR00001", 65536, "http://127.0.0.1:%d/" % a.port))
+        with self.subTest("registered once"):
+            made = os.stat(param).st_ino
+            restart(); time.sleep(.5)
+            self.assertEqual((os.stat(param).st_ino, a_said("is now in the Media section")), (made, 1))
+        with self.subTest("a deleted tile stays deleted until asked for"):
+            os.remove(param)
+            restart(); time.sleep(.5)
+            self.assertEqual((state(), os.path.exists(param)), ("removed", False))
+            a.post("/api/system/tile")
+            self.assertEqual((state(), os.path.exists(param)), ("added", True))
+        with self.subTest("a refusal is harmless and retried"):
+            os.remove(a.home + "/state/tile.json"); os.remove(param)
+            open(d + "/fail", "w").close()
+            restart(); settled("failed")
+            a.post("/api/system/tile", want="tile_failed")
+            restart(); time.sleep(.5)
+            self.assertEqual((state(), a_said("could not add itself")), ("failed", 1))
+            os.remove(d + "/fail")
+            restart(); settled("added")
+        with self.subTest("a registration that ends the program is not repeated"):
+            os.remove(a.home + "/state/tile.json"); os.remove(param)
+            self.assertEqual(a.stop(), 0)
+            open(d + "/crash", "w").close()
+            p = subprocess.run([BUILD + "/prosperotorrent"], env=a.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            self.assertEqual(p.returncode, 139)
+            a.start(); time.sleep(.5)
+            self.assertEqual((state(), a.p.poll()), ("interrupted", None))
 
     def test_usb_drive_removed(self):
         a = self.app(2)

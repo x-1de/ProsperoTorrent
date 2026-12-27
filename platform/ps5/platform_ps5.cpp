@@ -28,7 +28,6 @@ namespace pt::platform {
 
 namespace {
 const char kData[] = "/data/ProsperoTorrent";
-const char kTitleId[] = "PTOR00001";
 const char kTileDir[] = "/user/app/PTOR00001";
 
 // USB and extended storage appear as directories even when nothing is plugged in.
@@ -46,6 +45,12 @@ F* sys(const char* module, const char* function) {
   void* f = m ? ::dlsym(m, function) : nullptr;
   if (!f) log::warn("system", std::string(function) + " is not available in " + module);
   return reinterpret_cast<F*>(f);
+}
+
+std::string native_code(int err) {
+  char s[16];
+  std::snprintf(s, sizeof(s), "0x%08X", unsigned(err));
+  return s;
 }
 
 struct NotifyRequest { char useless1[45]; char message[3075]; };  // layout as used by ps5-payload-dev/elfldr and websrv
@@ -118,24 +123,22 @@ bool open_browser(const std::string& url) {
 }
 
 bool tile_supported() { return true; }
+bool tile_present() { return exists(std::string(kTileDir) + "/sce_sys/param.json") || exists("/user/appmeta/PTOR00001/param.json"); }
 
 void install_tile(int port) {
   static auto* init = sys<int()>("libSceAppInstUtil.sprx", "sceAppInstUtilInitialize");
   static auto* install = sys<int(const char*, const char*, void*)>("libSceAppInstUtil.sprx", "sceAppInstUtilAppInstallTitleDir");
   if (!init || !install) throw Error(501, "tile_unsupported", "this firmware has no application installer the program can use");
-  int err = init();
-  if (err) throw Error(502, "tile_failed", "sceAppInstUtilInitialize failed", {{"native", err}});
+  static bool ready = false;  // once per process; the callers hold a lock
+  int err = ready ? 0 : init();
+  if (err) throw Error(502, "tile_failed", "sceAppInstUtilInitialize failed", {{"native", native_code(err)}});
+  ready = true;
   std::string sys = std::string(kTileDir) + "/sce_sys";
   make_dirs(sys);
-  json param = {{"titleId", kTitleId},
-                {"applicationCategoryType", 65536},
-                {"deeplinkUri", "http://127.0.0.1:" + std::to_string(port) + "/"},
-                {"localizedParameters", {{"defaultLanguage", "en-US"}, {"en-US", {{"titleName", "ProsperoTorrent"}}}}}};
-  write_file_atomic(sys + "/param.json", param.dump(2), 0644);
+  write_file_atomic(sys + "/param.json", tile_param(port), 0644);
   write_file_atomic(sys + "/icon0.png", std::string_view(reinterpret_cast<const char*>(pt_icon_png), pt_icon_png_len), 0644);
-  err = install(kTitleId, "/user/app/", nullptr);
-  if (err) throw Error(502, "tile_failed", "sceAppInstUtilAppInstallTitleDir failed", {{"native", err}});
-  log::info("tile", "home screen tile registered");
+  err = install(kTileTitleId, "/user/app/", nullptr);
+  if (err) throw Error(502, "tile_failed", "sceAppInstUtilAppInstallTitleDir failed", {{"native", native_code(err)}});
 }
 
 }  // namespace pt::platform
