@@ -9,6 +9,9 @@
 
 namespace pt {
 
+// 2: maxConnections 80 -> 200. The file holds every setting, also untouched ones.
+static const int kDefaultsVersion = 2;
+
 json to_json(const Settings& s) {
   return {{"webPort", s.web_port}, {"lanAccess", s.lan_access}, {"allowedHosts", s.allowed_hosts}, {"language", s.language},
           {"downloadStorage", s.download_storage}, {"downloadSubfolder", s.download_subfolder}, {"reserveMb", s.reserve_mb},
@@ -16,7 +19,7 @@ json to_json(const Settings& s) {
           {"maxConnections", s.max_connections}, {"maxActiveDownloads", s.max_active_downloads}, {"maxActiveSeeds", s.max_active_seeds},
           {"seedRatioPercent", s.seed_ratio_percent}, {"dht", s.dht}, {"pex", s.pex}, {"lsd", s.lsd}, {"upnp", s.upnp},
           {"encryption", s.encryption}, {"diskBackend", s.disk_backend}, {"memoryLimitMb", s.memory_limit_mb},
-          {"maxUnpackedGb", s.max_unpacked_gb}};
+          {"maxUnpackedGb", s.max_unpacked_gb}, {"defaultsVersion", kDefaultsVersion}};
 }
 
 namespace {
@@ -96,7 +99,9 @@ void Config::load() {
   std::lock_guard<std::mutex> l(mu_);
   if (!exists(path_)) return;
   try {
-    s_ = merge_settings(Settings{}, json::parse(read_file(path_, 256 * 1024)));
+    json j = json::parse(read_file(path_, 256 * 1024));
+    if (j.is_object() && !j.contains("defaultsVersion") && j.contains("maxConnections") && j["maxConnections"] == 80) j.erase("maxConnections");
+    s_ = merge_settings(Settings{}, j);
   } catch (const std::exception& e) {
     log::error("config", std::string("settings are unreadable, using defaults: ") + e.what());
     ::rename(path_.c_str(), (path_ + ".bad").c_str());

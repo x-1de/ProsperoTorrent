@@ -11,6 +11,7 @@ struct StorageRoot {
   std::string id;      // stable name used by the API: "internal", "usb0", "ext0"
   std::string base;    // mount point that must be present, e.g. /mnt/usb0
   std::string folder;  // the only directory the app may use on it
+  std::string fs;      // "exFAT", "FAT32", or "" for file systems that need no special care
 };
 
 const char* name();                       // "ps5" or "posix"
@@ -36,6 +37,7 @@ inline constexpr char kTileTitleId[] = "PTOR00001";
 std::string tile_param(int port);         // the tile's param.json
 bool tile_supported();
 bool tile_present();                      // false after the user deleted it
-void install_tile(int port);
+void install_tile(int port);              // may block: core/media_tile limits the time
+int tile_timeout();                       // seconds
 
 }  // namespace pt::platform

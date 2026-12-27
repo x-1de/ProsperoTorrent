@@ -191,7 +191,7 @@ function torrentCard(x) {
       n.state === "downloading" && "↓ " + rate(n.downloadRate), n.uploadRate > 0 && "↑ " + rate(n.uploadRate),
       n.state === "downloading" && n.eta !== null && t("t.eta", { time: duration(n.eta) }),
       n.state !== "select" && t("t.seeds", { n: swarm(n.seeds, n.swarmSeeds) }), n.state !== "select" && t("t.peers", { n: swarm(n.peers, n.swarmPeers) }),
-      isDone(n) && t("t.uploaded", { size: size(n.uploaded) }), n.verified > 0 && t("t.verified", { date: date(n.verified) }), storageName(n.storage),
+      isDone(n) && t("t.uploaded", { size: size(n.uploaded) }), n.verified > 0 && t("t.verified", { date: date(n.verified) }), storageName(n.storage), n.careful && !isDone(n) && t("t.careful"),
     ].filter(Boolean).map(s => h("span", {}, s)));
     const k = n.state + n.problem + (n.queue < 0);
     if (k === key) return;
@@ -459,7 +459,7 @@ const VIEWS = {
       root.append(h("div", { class: "grid cols-2" },
         h("div", { class: "stack" }, group("set.downloads", pick("downloadStorage", stores), text("downloadSubfolder"), num("reserveMb"), num("downloadLimitKib"), num("uploadLimitKib"), num("maxActiveDownloads"), num("maxActiveSeeds"), num("seedRatioPercent")),
           group("set.system", pick("language", [["auto", t("s.language.auto")], ["en", "English"], ["ru", "Русский"]]), num("maxUnpackedGb"), num("memoryLimitMb"), pick("diskBackend", [["pread", t("s.diskBackend.pread")], ["posix", t("s.diskBackend.posix")]]),
-            session.platform === "ps5" && h("div", { class: "field" }, h("span", {}, t("sys.tile"), h("div", { class: "dim small" }, t("sys.tileText"))), btn(t("sys.tileAdd"), async () => { await api("/api/system/tile", {}); toast(t("sys.tileDone")); })),
+            session.platform === "ps5" && h("div", { class: "field" }, h("span", {}, t("sys.tile"), h("div", { class: "dim small" }, t("sys.tileText")), h("div", { class: "small " + (r.tile.state === "added" ? "good" : r.tile.error ? "bad" : "dim") }, t("sys.tile." + r.tile.state), r.tile.error && ": " + r.tile.error)), btn(t("sys.tileAdd"), async () => { try { await api("/api/system/tile", {}); toast(t("sys.tileDone")); } finally { go("settings"); } })),
             h("div", { class: "field" }, h("span", {}, t("sys.quit"), h("div", { class: "dim small" }, t("sys.quitText"))), btn(t("sys.quit"), async () => confirmDialog(t("sys.quit"), t("sys.quitText"), t("a.confirm"), async () => { await api("/api/system/quit", {}); clearTimeout(timer); toast(t("sys.stopped")); }, true), "danger")))),
         h("div", { class: "stack" }, group("set.network", num("maxConnections"), num("torrentPort"), flag("dht"), flag("pex"), flag("lsd"), flag("upnp"), pick("encryption", ["enabled", "forced", "disabled"].map(v => [v, t("s.encryption." + v)]))),
           group("set.access", flag("lanAccess"), num("webPort"), h("div", { class: "field" }, h("span", {}, t("dev.code"), h("div", {}, code)), btn(t("dev.new"), async () => { code.textContent = (await api("/api/auth/code", {})).code; })),

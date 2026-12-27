@@ -25,8 +25,8 @@ std::string state_dir() { return home() + "/state"; }
 std::string homebrew_dir() { return home() + "/homebrew"; }
 
 std::vector<StorageRoot> storage_roots() {
-  std::vector<StorageRoot> r{{"internal", home(), home() + "/downloads"}};
-  if (exists(home() + "/usb0")) r.push_back({"usb0", home() + "/usb0", home() + "/usb0/ProsperoTorrent"});
+  std::vector<StorageRoot> r{{"internal", home(), home() + "/downloads", ""}};
+  if (exists(home() + "/usb0")) r.push_back({"usb0", home() + "/usb0", home() + "/usb0/ProsperoTorrent", std::getenv("PT_FAKE_USB_FS") ? std::getenv("PT_FAKE_USB_FS") : ""});
   return r;
 }
 
@@ -57,11 +57,13 @@ void set_thread_name(const char* n) { ::prctl(PR_SET_NAME, n, 0, 0, 0); }
 void keep_awake() {}
 bool open_browser(const std::string&) { return false; }
 bool tile_supported() { return std::getenv("PT_FAKE_TILE") != nullptr; }
+int tile_timeout() { return 2; }
 bool tile_present() { return tile_supported() && exists(std::string(std::getenv("PT_FAKE_TILE")) + "/param.json"); }
 void install_tile(int port) {
   if (!tile_supported()) throw Error(501, "not_supported", "the tile exists only on the PS5");
   std::string dir = std::getenv("PT_FAKE_TILE");
   if (exists(dir + "/crash")) ::_exit(139);
+  if (exists(dir + "/hang")) for (;;) ::pause();
   if (exists(dir + "/fail")) throw Error(502, "tile_failed", "simulated", {{"native", "0x80990001"}});
   write_file_atomic(dir + "/param.json", tile_param(port));
 }

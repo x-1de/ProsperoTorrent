@@ -1,6 +1,7 @@
 #include "torrent/engine.hpp"
 
 #include <dirent.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -31,6 +32,7 @@
 #include "core/version.hpp"
 #include "diagnostics/log.hpp"
 #include "platform/platform.hpp"
+#include "storage/gap_guard.hpp"
 #include "storage/sandbox.hpp"
 
 namespace lt = libtorrent;
@@ -42,6 +44,13 @@ namespace {
 constexpr size_t kMaxTorrents = 200;
 constexpr int kMaxFiles = 20000;
 constexpr size_t kMaxTorrentFile = 10 << 20;
+
+// Every connection takes a file descriptor; leave some for files and the web page.
+int connection_limit(int wanted) {
+  rlimit r{};
+  if (::getrlimit(RLIMIT_NOFILE, &r) != 0 || r.rlim_cur == RLIM_INFINITY || r.rlim_cur > 100000) return wanted;
+  return std::max(10, std::min(wanted, int(r.rlim_cur) - 128));
+}
 
 lt::settings_pack make_settings(const Settings& s) {
   lt::settings_pack p;
@@ -59,8 +68,17 @@ lt::settings_pack make_settings(const Settings& s) {
   p.set_bool(sp::ssrf_mitigation, true);
   p.set_int(sp::download_rate_limit, s.download_limit_kib * 1024);
   p.set_int(sp::upload_rate_limit, s.upload_limit_kib * 1024);
-  p.set_int(sp::connections_limit, s.max_connections);
-  p.set_int(sp::connection_speed, 10);
+  p.set_int(sp::connections_limit, connection_limit(s.max_connections));
+  p.set_int(sp::connection_speed, 40);
+  p.set_int(sp::torrent_connect_boost, 60);
+  p.set_int(sp::utp_connect_timeout, 1500);  // peers without uTP are tried over TCP only after this
+  p.set_bool(sp::announce_to_all_trackers, true);  // more peers sooner
+  p.set_bool(sp::announce_to_all_tiers, true);
+  // the default holds TCP back as soon as a single uTP peer is connected
+  p.set_int(sp::mixed_mode_algorithm, sp::prefer_tcp);
+  // our libtorrent patch keeps sequential downloads within a window, which is for drives
+  // without sparse files only and slows the others down
+  p.set_bool(sp::auto_sequential, false);
   p.set_int(sp::min_reconnect_time, 10);  // the default of 60 s leaves a resumed download idle for a minute
   p.set_int(sp::active_downloads, s.max_active_downloads);
   p.set_int(sp::active_seeds, s.max_active_seeds);
@@ -70,12 +88,12 @@ lt::settings_pack make_settings(const Settings& s) {
   p.set_int(sp::out_enc_policy, enc);
   p.set_int(sp::in_enc_policy, enc);
   // memory: bounded queues instead of libtorrent's desktop defaults
-  p.set_int(sp::max_queued_disk_bytes, 4 << 20);
+  p.set_int(sp::max_queued_disk_bytes, 32 << 20);  // peers wait while more than this is unwritten
   p.set_int(sp::checking_mem_usage, 128);  // 16 KiB blocks
-  p.set_int(sp::file_pool_size, 32);
-  p.set_int(sp::aio_threads, 2);
-  p.set_int(sp::hashing_threads, 1);
-  p.set_int(sp::max_peerlist_size, 1000);
+  p.set_int(sp::file_pool_size, 64);
+  p.set_int(sp::aio_threads, 4);
+  p.set_int(sp::hashing_threads, 2);
+  p.set_int(sp::max_peerlist_size, 3000);
   p.set_int(sp::max_paused_peerlist_size, 200);
   p.set_int(sp::send_buffer_watermark, 256 * 1024);
   p.set_int(sp::max_metadata_size, int(kMaxTorrentFile));
@@ -139,6 +157,8 @@ struct Engine::Record {
   bool user_paused = false;
   bool settled = false;       // completed, and saved as such
   bool pause_after_check = false;
+  int64_t start_by = 0;       // waiting for the file selection to be applied, at most until then
+  bool careful = false;       // on a drive without sparse files
   int64_t added = 0, verified = 0;
   std::string problem, problem_text;  // "", disk_full, storage_missing, file_error, torrent_symlink, ...
   lt::torrent_status st;
@@ -197,10 +217,12 @@ struct Engine::Impl {
   }
 
   void run(Record& r) {  // let the queue decide when it is active
+    r.start_by = 0;
     r.h.set_flags(lt::torrent_flags::auto_managed);
     r.h.resume();
   }
   void halt(Record& r) {
+    r.start_by = 0;
     r.h.unset_flags(lt::torrent_flags::auto_managed);
     r.h.pause(lt::torrent_handle::graceful_pause);
   }
@@ -226,8 +248,28 @@ struct Engine::Impl {
       throw Error(409, "not_enough_space", "not enough free space", {{"needed", need}, {"available", std::max<int64_t>(0, avail)}, {"storage", r.storage}});
   }
 
+  // exFAT and FAT32 drives: keep the console responsive, see storage/gap_guard.hpp. Pieces
+  // are fetched in order, so that files grow from the front and gaps stay short.
+  static bool needs_care(const platform::StorageRoot& root) { return !root.fs.empty(); }
+
+  static void require_file_sizes(const Record& r, const lt::file_storage& fs, const std::vector<lt::download_priority_t>& pr) {
+    constexpr int64_t kLimit = 0xFFFFFFFFll;  // FAT32 keeps file sizes in 32 bits
+    if (Sandbox::root(r.storage).fs != "FAT32") return;
+    for (auto i : fs.file_range())
+      if (!fs.pad_file_at(i) && pr[size_t(int(i))] != lt::dont_download && fs.file_size(i) > kLimit)
+        throw Error(409, "file_too_big", "FAT32 cannot hold files of 4 GiB or more", {{"storage", r.storage}});
+  }
+
   std::string attach(lt::add_torrent_params atp, Record r) {
     lt::error_code ec;
+    auto root = Sandbox::root(r.storage);
+    r.careful = needs_care(root);
+    if (r.careful) {
+      gap_guard::watch(root.base);
+      atp.flags |= lt::torrent_flags::sequential_download;
+    } else {
+      atp.flags &= ~lt::torrent_flags::sequential_download;
+    }
     atp.save_path = r.save_path;
     atp.flags |= lt::torrent_flags::duplicate_is_error;
     if (!cfg.pex) atp.flags |= lt::torrent_flags::disable_pex;
@@ -310,6 +352,14 @@ struct Engine::Impl {
       auto atp = lt::read_resume_data(buf, ec);
       if (ec) throw Error(400, "bad_resume", "resume data is damaged: " + ec.message());
       if (atp.ti) check_layout(*atp.ti);
+      // the program ended just after the start, before the selection was saved: ask again
+      auto& pr = atp.file_priorities;
+      if (!r.pending && atp.ti && !pr.empty() && int(pr.size()) >= atp.ti->layout().num_files() &&
+          std::all_of(pr.begin(), pr.end(), [](lt::download_priority_t p) { return p == lt::dont_download; })) {
+        log::warn("torrent", r.name + ": the file selection was not saved, choose the files again");
+        r.pending = true;
+        recheck = false;
+      }
       if (r.problem == "storage_missing") { r.problem.clear(); r.problem_text.clear(); }
       bool run_now = r.pending ? !atp.ti : (!r.user_paused && r.problem.empty());
       atp.flags &= ~(lt::torrent_flags::paused | lt::torrent_flags::auto_managed);
@@ -366,7 +416,7 @@ struct Engine::Impl {
       request_save(*r, true);
     } else if (auto* d = lt::alert_cast<lt::torrent_finished_alert>(a)) {
       Record* r = rec(d->handle);
-      if (!r || r->pending) return;
+      if (!r || r->pending || d->handle.status(lt::status_flags_t{}).total_wanted == 0) return;
       if (!r->settled) {
         r->settled = true;
         log::info("torrent", "completed " + r->name);
@@ -374,6 +424,12 @@ struct Engine::Impl {
       }
       try_save_meta(*r);
       request_save(*r, true);
+    } else if (auto* f = lt::alert_cast<lt::file_prio_alert>(a)) {
+      // the file selection is applied in the background; what was saved before lacks it
+      if (Record* r = rec(f->handle); r && !r->pending) {
+        if (r->start_by) run(*r);
+        request_save(*r, true);
+      }
     } else if (auto* c = lt::alert_cast<lt::torrent_checked_alert>(a)) {
       Record* r = rec(c->handle);
       if (!r || r->pending) return;
@@ -417,6 +473,7 @@ struct Engine::Impl {
       r.st = r.h.status(lt::torrent_handle::query_name);
       r.have_status = true;
       if (r.pending) continue;
+      if (r.start_by && now > r.start_by) run(r);
       bool stopped = bool(r.st.flags & lt::torrent_flags::paused) && !(r.st.flags & lt::torrent_flags::auto_managed);
       bool loading = !stopped && r.st.state == lt::torrent_status::downloading;
       downloading = downloading || loading;
@@ -471,7 +528,7 @@ struct Engine::Impl {
     if (cap == connection_cap) return;
     connection_cap = cap;
     lt::settings_pack p;
-    p.set_int(lt::settings_pack::connections_limit, want);
+    p.set_int(lt::settings_pack::connections_limit, connection_limit(want));
     ses->apply_settings(std::move(p));
   }
 
@@ -496,8 +553,10 @@ struct Engine::Impl {
     if (!r.have_status) return "loading";
     bool paused = bool(r.st.flags & lt::torrent_flags::paused), managed = bool(r.st.flags & lt::torrent_flags::auto_managed);
     if (r.pending) return r.st.has_metadata ? "select" : "metadata";
+    if (r.start_by) return "queued";
     if (r.st.state == lt::torrent_status::checking_files || r.st.state == lt::torrent_status::checking_resume_data) return paused && managed ? "queued" : "checking";
-    if (r.st.is_finished) return paused || session_paused ? "completed" : "seeding";
+    // right after the start the file selection is not applied yet: nothing wanted, nothing finished
+    if (r.st.is_finished && r.st.total_wanted > 0) return paused || session_paused ? "completed" : "seeding";
     if (paused && !managed) return "paused";
     if (session_paused) return "paused";
     return paused ? "queued" : "downloading";
@@ -519,7 +578,7 @@ struct Engine::Impl {
             {"downloadRate", down}, {"uploadRate", up}, {"uploaded", s.all_time_upload}, {"eta", eta},
             {"seeds", s.num_seeds}, {"peers", std::max(0, s.num_peers - s.num_seeds)},
             {"swarmSeeds", s.num_complete}, {"swarmPeers", s.num_incomplete},
-            {"queue", int(s.queue_position)}, {"failedBytes", s.total_failed_bytes}};
+            {"queue", int(s.queue_position)}, {"failedBytes", s.total_failed_bytes}, {"careful", r.careful}};
   }
 };
 
@@ -551,7 +610,7 @@ void Engine::start() {
   }
   p.last_save = now_mono_ms();
   p.worker = std::thread([&p] { p.loop(); });
-  log::info("torrent", "engine started, libtorrent " + std::to_string(LIBTORRENT_VERSION_MAJOR) + "." + std::to_string(LIBTORRENT_VERSION_MINOR) + "." + std::to_string(LIBTORRENT_VERSION_TINY) + ", disk backend " + p.cfg.disk_backend);
+  log::info("torrent", "engine started, libtorrent " + std::to_string(LIBTORRENT_VERSION_MAJOR) + "." + std::to_string(LIBTORRENT_VERSION_MINOR) + "." + std::to_string(LIBTORRENT_VERSION_TINY) + ", disk backend " + p.cfg.disk_backend + ", up to " + std::to_string(connection_limit(p.cfg.max_connections)) + " connections");
 }
 
 void Engine::stop() {
@@ -576,6 +635,7 @@ void Engine::stop() {
   });
   for (auto& [id, r] : p.recs) r.h = {};
   p.by_handle.clear();
+  gap_guard::abort_fills(true);
   p.ses.reset();  // joins libtorrent's threads
   log::info("torrent", "engine stopped");
 }
@@ -622,6 +682,7 @@ void Engine::begin(const std::string& id, const std::vector<int>& pr) {
   auto ti = r.h.torrent_file();
   if (!ti) throw Error(409, "no_metadata", "the file list has not arrived yet");
   auto files = to_priorities(pr, ti->layout().num_files());
+  p.require_file_sizes(r, ti->layout(), files);
   p.require_space(r, selected_size(ti->layout(), files));
   // Never write over something that is already in the folder.
   if (exists(join_path(r.save_path, ti->name()))) {
@@ -633,8 +694,8 @@ void Engine::begin(const std::string& id, const std::vector<int>& pr) {
   r.pending = false;
   r.user_paused = false;
   p.save_meta(r);
-  p.run(r);
-  p.request_save(r, true);
+  // Running before the selection is applied would tell the tracker that nothing is wanted.
+  r.start_by = now_mono_ms() + 5000;
   log::info("torrent", "started " + r.name);
 }
 
@@ -646,6 +707,7 @@ void Engine::set_files(const std::string& id, const std::vector<int>& pr) {
   if (!ti || r.pending) throw Error(409, "no_metadata", "the download has not started yet");
   auto files = to_priorities(pr, ti->layout().num_files());
   auto st = r.h.status(lt::status_flags_t{});
+  p.require_file_sizes(r, ti->layout(), files);
   p.require_space(r, std::max<int64_t>(0, selected_size(ti->layout(), files) - st.total_done));
   r.h.prioritize_files(files);
   r.settled = false;
@@ -832,7 +894,7 @@ Engine::PathInfo Engine::path_info(const std::string& path) const {
     out.busy = out.busy || running;
     out.complete = false;
     if (!r.have_status) return out;
-    if (r.st.is_finished && r.st.state != lt::torrent_status::checking_files && r.st.total_wanted_done == r.st.total_wanted) {
+    if (r.st.is_finished && r.st.total_wanted > 0 && r.st.state != lt::torrent_status::checking_files && r.st.total_wanted_done == r.st.total_wanted) {
       out.complete = true;
       // a file that was deselected exists only partially, if at all
       if (auto ti = r.h.is_valid() ? r.h.torrent_file() : nullptr) {

@@ -45,6 +45,8 @@ int main(int argc, char** argv) {
   p.set_bool(lt::settings_pack::enable_natpmp, false);
   p.set_bool(lt::settings_pack::allow_multiple_connections_per_pid, true);
   p.set_int(lt::settings_pack::upload_rate_limit, limit);
+  p.set_int(lt::settings_pack::unchoke_slots_limit, -1);
+  p.set_int(lt::settings_pack::connections_limit, 1000);
   p.set_int(lt::settings_pack::mixed_mode_algorithm, lt::settings_pack::prefer_tcp);
   lt::session ses{lt::session_params(p)};
   lt::ip_filter all;  // libtorrent exempts local addresses from the limits by default

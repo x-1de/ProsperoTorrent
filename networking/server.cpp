@@ -154,7 +154,7 @@ struct WebServer::Impl {
             {"storages", Sandbox::storages(c.reserve_mb)},
             {"previousExit", s.run.previous_exit()}, {"previousUnclean", s.run.previous_unclean()}, {"safeMode", s.run.safe_mode()},
             {"services", {{"websrv", port_open_locally(8080)}, {"payloadManager", port_open_locally(8084)}}},
-            {"tile", s.tile.state()}};
+            {"tile", s.tile.status()}};
   }
 
   void routes() {
@@ -293,7 +293,7 @@ struct WebServer::Impl {
     post("/api/installer/uninstall", [this](const Request& req, Response&) { return s.installer.uninstall(str(body(req), "name")); });
 
     // ---- settings, diagnostics, system
-    get("/api/settings", [this](auto&, auto&) { return json{{"settings", to_json(s.config.get())}, {"storages", Sandbox::storages(s.config.get().reserve_mb)}}; });
+    get("/api/settings", [this](auto&, auto&) { return json{{"settings", to_json(s.config.get())}, {"storages", Sandbox::storages(s.config.get().reserve_mb)}, {"tile", s.tile.status()}}; });
     post("/api/settings", [this](const Request& req, Response&) {
       Settings before = s.config.get(), after = s.config.update(body(req));
       s.engine.apply(after);

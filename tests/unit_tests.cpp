@@ -1,11 +1,13 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdlib>
 #include <fstream>
+#include <thread>
 
 #include "config/config.hpp"
 #include "core/util.hpp"
@@ -14,6 +16,7 @@
 #include "installer/elf_check.hpp"
 #include "installer/installer.hpp"
 #include "networking/auth.hpp"
+#include "storage/gap_guard.hpp"
 #include "storage/sandbox.hpp"
 
 using namespace pt;
@@ -138,6 +141,63 @@ TEST_CASE("settings are validated and written atomically") {
   e.load();
   CHECK(e.get().max_connections == Settings{}.max_connections);
   CHECK(exists(file + ".bad"));
+}
+
+TEST_CASE("an untouched old default is raised, a chosen value stays") {
+  std::string file = temp_dir() + "/s.json";
+  auto loaded = [&](const char* text) { std::ofstream(file) << text; Config c(file); c.load(); return c.get().max_connections; };
+  CHECK(loaded(R"({"maxConnections": 80})") == 200);
+  CHECK(loaded(R"({"maxConnections": 60})") == 60);
+  CHECK(loaded(R"({"maxConnections": 80, "defaultsVersion": 2})") == 80);
+}
+
+TEST_CASE("files on drives without sparse files have no holes and lose no data") {
+  std::string d = temp_dir();
+  int fd = ::open((d + "/f").c_str(), O_RDWR | O_CREAT, 0600);
+  REQUIRE(fd >= 0);
+  auto size = [&] { struct stat st; ::fstat(fd, &st); return st.st_size; };
+  auto dense = [&] { struct stat st; ::fsync(fd); ::fstat(fd, &st); return st.st_blocks * 512 >= st.st_size; };
+  // not guarded yet: calls pass through
+  CHECK(gap_guard::truncate(fd, 8 << 20) == 0);
+  CHECK(size() == 8 << 20);
+  CHECK_FALSE(dense());
+  CHECK(::ftruncate(fd, 0) == 0);
+  gap_guard::watch(d);
+  REQUIRE(gap_guard::watched(fd));
+  CHECK(gap_guard::truncate(fd, 1ll << 40) == 0);  // growing ahead is skipped
+  CHECK(size() == 0);
+  CHECK(gap_guard::write(fd, "end", 3, (5 << 20) + 7) == 3);
+  CHECK(size() == (5 << 20) + 10);
+  CHECK(dense());
+  CHECK(gap_guard::truncate(fd, 0) == 0);  // shrinking works
+  CHECK(size() == 0);
+  // many threads write their blocks in random order
+  const int kBlock = 16384 + 13, kBlocks = 1600;
+  std::vector<int> order(kBlocks);
+  for (int i = 0; i < kBlocks; i++) order[size_t(i)] = i;
+  for (int i = kBlocks - 1; i > 0; i--) { uint32_t r; random_bytes(&r, 4); std::swap(order[size_t(i)], order[r % uint32_t(i + 1)]); }
+  std::atomic<int> next{0}, failed{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 8; t++) threads.emplace_back([&, t] {
+    for (int i; (i = next++) < kBlocks;) {
+      int b = order[size_t(i)];
+      std::string data(size_t(kBlock), char(1 + b % 251));
+      iovec v[2] = {{&data[0], 100}, {&data[100], size_t(kBlock - 100)}};
+      ssize_t n = t % 2 ? gap_guard::write(fd, data.data(), data.size(), off_t(b) * kBlock) : gap_guard::writev(fd, v, 2, off_t(b) * kBlock);
+      if (n != kBlock) failed++;
+    }
+  });
+  for (auto& t : threads) t.join();
+  CHECK(failed == 0);
+  CHECK(size() == off_t(kBlock) * kBlocks);
+  std::string all = read_file(d + "/f", 1 << 30);
+  int wrong = 0;
+  for (int b = 0; b < kBlocks; b++) for (int k = 0; k < kBlock; k++) wrong += all[size_t(b) * size_t(kBlock) + size_t(k)] != char(1 + b % 251);
+  CHECK(wrong == 0);
+  gap_guard::abort_fills(true);
+  CHECK(gap_guard::write(fd, "x", 1, 1ll << 40) == -1);
+  gap_guard::abort_fills(false);
+  ::close(fd);
 }
 
 TEST_CASE("three early crashes lead to safe mode, a stable run clears it") {

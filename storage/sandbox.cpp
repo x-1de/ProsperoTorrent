@@ -96,7 +96,7 @@ json Sandbox::storages(int reserve_mb) {
     uint64_t f = 0, t = 0;
     bool ok = platform::disk_space(r.base, f, t);
     uint64_t reserve = uint64_t(reserve_mb) << 20;
-    out.push_back({{"id", r.id}, {"folder", r.folder}, {"known", ok}, {"free", f}, {"total", t}, {"usable", f > reserve ? f - reserve : 0}});
+    out.push_back({{"id", r.id}, {"folder", r.folder}, {"fs", r.fs}, {"known", ok}, {"free", f}, {"total", t}, {"usable", f > reserve ? f - reserve : 0}});
   }
   return out;
 }

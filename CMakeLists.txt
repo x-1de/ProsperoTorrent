@@ -62,7 +62,7 @@ set_target_properties(torrentlib PROPERTIES
 
 # Everything except main(), so the tests link the same code.
 add_library(ptcore STATIC
-  core/util.cpp config/config.cpp storage/sandbox.cpp torrent/engine.cpp
+  core/util.cpp config/config.cpp storage/sandbox.cpp storage/gap_guard.cpp torrent/engine.cpp
   installer/zip.cpp installer/elf_check.cpp installer/installer.cpp
   networking/auth.cpp networking/server.cpp
   diagnostics/log.cpp diagnostics/run_state.cpp
@@ -71,6 +71,15 @@ add_library(ptcore STATIC
 target_include_directories(ptcore PUBLIC "${CMAKE_SOURCE_DIR}")
 target_include_directories(ptcore SYSTEM PUBLIC "${PT_WORK}/include")
 target_compile_options(ptcore PRIVATE -Wall -Wextra)
+set_source_files_properties(storage/gap_guard.cpp PROPERTIES COMPILE_DEFINITIONS _FILE_OFFSET_BITS=64)
+# libtorrent's writes go through storage/gap_guard.cpp
+foreach(f ftruncate pwrite pwritev)
+  if(PT_PS5)
+    target_link_options(ptcore INTERFACE "-Wl,--wrap=${f}")
+  else()
+    target_link_options(ptcore INTERFACE "-Wl,--wrap=${f}64")
+  endif()
+endforeach()
 if(PT_PS5)
   target_link_libraries(ptcore PUBLIC torrentlib "${DEPS}/lib/libssl.a" "${DEPS}/lib/libcrypto.a" miniz)
 else()

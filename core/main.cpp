@@ -87,10 +87,13 @@ static int run() {
     std::string url = "http://" + (addrs.empty() ? std::string("127.0.0.1") : addrs[0]) + ":" + std::to_string(web->port()) + "/";
     log::info("web", "listening on port " + std::to_string(web->port()));
     platform::notify(std::string(PT_NAME) + "\n" + url + "\nCode: " + auth.code());
-    RunState::stage("adding the tile to the Media section");
-    tile.ensure(web->port());
+    // Everything that needs a system module goes first: if registering the tile hangs while
+    // the console loads a module, no other module can be loaded after that.
+    platform::keep_awake();
     RunState::stage("opening the browser");
     if (!std::getenv("PT_NO_BROWSER")) platform::open_browser("http://127.0.0.1:" + std::to_string(web->port()) + "/");
+    RunState::stage("adding the tile to the Media section");
+    tile.ensure(web->port());
 
     RunState::stage("running");
 

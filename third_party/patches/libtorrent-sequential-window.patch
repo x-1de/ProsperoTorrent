@@ -1,0 +1,75 @@
+Keep sequential downloads close to the first missing piece.
+
+Pieces selected after the torrent was added stayed outside the range that sequential
+mode goes through, so they were picked in any order. On exFAT a single piece from the end
+of a file fills the whole file with zeros first, hence also the strict limit.
+
+--- a/src/piece_picker.cpp
++++ b/src/piece_picker.cpp
+@@ -1638,11 +1638,8 @@
+ 		if (!p.filtered())
+ 		{
+ 			// update cursors
+-			if (m_reverse_cursor == m_cursor)
+-			{
+-				m_reverse_cursor = piece_index_t(0);
+-				m_cursor = m_piece_map.end_index();
+-			}
++			m_cursor = std::min(m_cursor, index);
++			m_reverse_cursor = std::max(m_reverse_cursor, next(index));
+ 		}
+ 
+ 		p.set_not_flushed();
+@@ -1853,12 +1850,10 @@
+ 
+ 			if (!p.flushed())
+ 			{
+-				// update cursors
+-				if (m_reverse_cursor == m_cursor)
+-				{
+-					m_reverse_cursor = piece_index_t(0);
+-					m_cursor = m_piece_map.end_index();
+-				}
++				// The range has to cover this piece again. An empty one has the
++				// cursor at the end and the reverse cursor at 0.
++				m_cursor = std::min(m_cursor, index);
++				m_reverse_cursor = std::max(m_reverse_cursor, next(index));
+ 			}
+ 			ret = true;
+ 		}
+@@ -1960,7 +1955,7 @@
+ 	// the return value is a combination of picker_flags_t,
+ 	// indicating which path thought the picker we took to arrive at the
+ 	// returned block picks.
+-	picker_flags_t piece_picker::pick_pieces(typed_bitfield<piece_index_t> const& pieces
++	picker_flags_t piece_picker::pick_pieces(typed_bitfield<piece_index_t> const& all_pieces
+ 		, std::vector<piece_block>& interesting_blocks, int num_blocks
+ 		, int prefer_contiguous_blocks, aux::torrent_peer* peer
+ 		, picker_options_t options, std::vector<piece_index_t> const& suggested_pieces
+@@ -1971,6 +1966,26 @@
+ 		TORRENT_ASSERT(peer == nullptr || peer->in_use);
+ 		picker_flags_t ret;
+ 
++		// Sequential mode is used on drives without sparse files, where a write far
++		// past the end of a file makes the system fill the gap. No piece may be
++		// picked there, by any of the methods below, that is more than 256 MiB (and
++		// at least 2 pieces) past the first missing one.
++		typed_bitfield<piece_index_t> near_pieces;
++		if (options & sequential)
++		{
++			near_pieces.resize(all_pieces.size(), false);
++			int left = std::max(2, 256 * 1024 * 1024 / std::max(1, m_piece_size));
++			int scan = 8192;
++			for (piece_index_t i = m_cursor; i < m_reverse_cursor && left > 0 && scan > 0; ++i, --scan)
++			{
++				if (m_piece_map[i].filtered()) continue;
++				--left;
++				if (all_pieces[i]) near_pieces.set_bit(i);
++			}
++			options &= ~reverse;
++		}
++		typed_bitfield<piece_index_t> const& pieces = (options & sequential) ? near_pieces : all_pieces;
++
+ 		// prevent the number of partial pieces to grow indefinitely
+ 		// make this scale by the number of peers we have. For large
+ 		// scale clients, we would have more peers, and allow a higher

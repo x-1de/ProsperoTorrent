@@ -14,6 +14,8 @@ ProsperoTorrent is licensed under GPL-3.0-or-later (see LICENSE). The released p
 | miniz | 3.1.2 | MIT |
 | Mozilla CA certificates (curl.se extract) | 2026-12-03 | MPL-2.0, unmodified, source: https://curl.se/docs/caextract.html |
 
+libtorrent is modified: see `third_party/patches`, applied by `scripts/install-deps.sh`.
+
 doctest (MIT) is used by the tests only.
 
 ## libtorrent-rasterbar

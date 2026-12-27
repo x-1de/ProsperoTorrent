@@ -1,0 +1,71 @@
+Reconnect at once after a pause and after more files were selected.
+
+libtorrent disconnects from all peers when a torrent is paused, and from all seeds when
+nothing is left to download. When the download went on, known peers had to wait for
+min_reconnect_time, and seeds stayed out of the count of connect candidates until some
+other peer was found.
+
+--- a/include/libtorrent/aux_/peer_list.hpp
++++ b/include/libtorrent/aux_/peer_list.hpp
+@@ -181,6 +181,9 @@
+ 
+ 		void set_max_failcount(torrent_state* st);
+ 
++		// makes every known peer that is not connected available right away
++		void allow_reconnect(torrent_state* state);
++
+ 	private:
+ 
+ 		void recalculate_connect_candidates(torrent_state* state);
+--- a/src/peer_list.cpp
++++ b/src/peer_list.cpp
+@@ -1406,6 +1406,15 @@
+ 		}
+ 	}
+ 
++	void peer_list::allow_reconnect(torrent_state* state)
++	{
++		TORRENT_ASSERT(is_single_thread());
++
++		for (auto* p : m_peers)
++			if (p->connection == nullptr) p->last_connected = 0;
++		recalculate_connect_candidates(state);
++	}
++
+ 	void peer_list::recalculate_connect_candidates(torrent_state* state)
+ 	{
+ 		TORRENT_ASSERT(is_single_thread());
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -9214,8 +9214,17 @@
+ 		debug_log("*** RESUME_DOWNLOAD");
+ #endif
+ 		send_upload_only();
++		// seeds were not worth connecting to while this torrent was finished
++		if (m_peer_list)
++		{
++			torrent_state st = get_peer_list_state();
++			m_peer_list->allow_reconnect(&st);
++			peers_erased(st.erased);
++		}
++		update_want_peers();
+ 		update_want_tick();
+ 		update_state_list();
++		do_connect_boost();
+ 	}
+ 
+ 	void torrent::set_have_all(bool const b)
+@@ -10653,6 +10662,13 @@
+ 		if (should_check_files()) start_checking();
+ 
+ 		state_updated();
++		// the peers were dropped by the pause, not by a failure
++		if (m_peer_list)
++		{
++			torrent_state st = get_peer_list_state();
++			m_peer_list->allow_reconnect(&st);
++			peers_erased(st.erased);
++		}
+ 		update_want_peers();
+ 		update_want_tick();
+ 		update_want_scrape();

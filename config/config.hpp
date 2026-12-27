@@ -21,7 +21,7 @@ struct Settings {
   int torrent_port = 6881;
   int download_limit_kib = 0;              // 0 = unlimited
   int upload_limit_kib = 0;
-  int max_connections = 80;
+  int max_connections = 200;
   int max_active_downloads = 3;
   int max_active_seeds = 3;
   int seed_ratio_percent = 200;            // 0 = no limit

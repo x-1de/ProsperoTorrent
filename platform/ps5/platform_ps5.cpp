@@ -22,7 +22,7 @@ int sceKernelSendNotificationRequest(int, void*, size_t, int);
 extern const unsigned char pt_icon_png[];
 extern const size_t pt_icon_png_len;
 
-// Uses only read access to kernel data (the firmware version). The SDK's own startup
+// Uses only read access to kernel data (the firmware version, addresses of library functions). The SDK's own startup
 // code additionally adjusts this process's credentials; see docs/SAFETY.md.
 namespace pt::platform {
 
@@ -32,9 +32,12 @@ const char kTileDir[] = "/user/app/PTOR00001";
 
 // USB and extended storage appear as directories even when nothing is plugged in.
 // Writing there would fill the system partition, so require a real mount.
-bool mounted(const std::string& path) {
+bool mounted(const std::string& path, std::string& fs) {
   struct statfs s;
-  return ::statfs(path.c_str(), &s) == 0 && std::strcmp(s.f_mntonname, path.c_str()) == 0;
+  if (::statfs(path.c_str(), &s) != 0 || std::strcmp(s.f_mntonname, path.c_str()) != 0) return false;
+  // names as reported by PS5 consoles, see docs/ARCHITECTURE.md
+  fs = !std::strcmp(s.f_fstypename, "exfatfs") ? "exFAT" : !std::strcmp(s.f_fstypename, "msdosfs") ? "FAT32" : "";
+  return true;
 }
 
 // Looked up when used. A module or function that this firmware lacks then costs one
@@ -70,10 +73,10 @@ std::string state_dir() { return std::string(kData) + "/state"; }
 std::string homebrew_dir() { return "/data/homebrew"; }
 
 std::vector<StorageRoot> storage_roots() {
-  std::vector<StorageRoot> r{{"internal", "/data", std::string(kData) + "/downloads"}};
+  std::vector<StorageRoot> r{{"internal", "/data", std::string(kData) + "/downloads", ""}};
   auto add = [&](const std::string& id) {
-    std::string base = "/mnt/" + id;
-    if (mounted(base)) r.push_back({id, base, base + "/ProsperoTorrent"});
+    std::string base = "/mnt/" + id, fs;
+    if (mounted(base, fs)) r.push_back({id, base, base + "/ProsperoTorrent", fs});
   };
   for (int i = 0; i < 8; i++) add("usb" + std::to_string(i));
   for (int i = 0; i < 2; i++) add("ext" + std::to_string(i));
@@ -108,37 +111,63 @@ void notify_crash(const char* what) {
 
 void set_thread_name(const char* n) { ::syscall(SYS_thr_set_name, -1, n); }
 
+namespace {
+bool user_service() {
+  static auto* init = sys<int(void*)>("libSceUserService.sprx", "sceUserServiceInitialize");
+  static const int ready = init ? init(nullptr) : -1;  // "already initialized" is fine
+  (void)ready;
+  return init != nullptr;
+}
+}  // namespace
+
 void keep_awake() {
   static auto* tick = sys<int()>("libSceSystemService.sprx", "sceSystemServicePowerTick");
   if (tick) tick();
 }
 
 bool open_browser(const std::string& url) {
-  static auto* user = sys<int(void*)>("libSceUserService.sprx", "sceUserServiceInitialize");
+  if (!user_service()) return false;
   static auto* launch = sys<int(const char*, void*)>("libSceSystemService.sprx", "sceSystemServiceLaunchWebBrowser");
-  if (!user || !launch) return false;
-  static const int ready = user(nullptr);  // "already initialized" is fine
-  (void)ready;
-  return launch(url.c_str(), nullptr) == 0;
+  return launch && launch(url.c_str(), nullptr) == 0;
 }
 
 bool tile_supported() { return true; }
+int tile_timeout() { return 20; }
 bool tile_present() { return exists(std::string(kTileDir) + "/sce_sys/param.json") || exists("/user/appmeta/PTOR00001/param.json"); }
 
 void install_tile(int port) {
+  // The installer library needs libSceIpmi and the user and system services. The console
+  // does not load them for a payload; without them this library hangs or fails to load.
+  // Same order as in Payload Manager, websrv and Transmission for PS5.
+  if (!::dlopen("libSceIpmi.sprx", RTLD_LAZY)) log::warn("tile", "libSceIpmi is not available");
+  user_service();
+  if (!::dlopen("libSceSystemService.sprx", RTLD_LAZY)) log::warn("tile", "libSceSystemService is not available");
   static auto* init = sys<int()>("libSceAppInstUtil.sprx", "sceAppInstUtilInitialize");
-  static auto* install = sys<int(const char*, const char*, void*)>("libSceAppInstUtil.sprx", "sceAppInstUtilAppInstallTitleDir");
+  static auto* install = [] {
+    using F = int(const char*, const char*, void*);
+    if (F* f = sys<F>("libSceAppInstUtil.sprx", "sceAppInstUtilAppInstallTitleDir")) return f;
+    // the SDK's dlsym misses some exports; Payload Manager and websrv find it this way
+    uint32_t handle = 0;
+    intptr_t f = kernel_dynlib_handle(-1, "libSceAppInstUtil.sprx", &handle) == 0 ? kernel_dynlib_resolve(-1, handle, "Wudg3Xe3heE") : 0;
+    log::info("tile", f ? "found the function by its number" : "the function has no known number either");
+    return reinterpret_cast<F*>(f);
+  }();
   if (!init || !install) throw Error(501, "tile_unsupported", "this firmware has no application installer the program can use");
   static bool ready = false;  // once per process; the callers hold a lock
   int err = ready ? 0 : init();
   if (err) throw Error(502, "tile_failed", "sceAppInstUtilInitialize failed", {{"native", native_code(err)}});
   ready = true;
+  bool existed = exists(kTileDir);
   std::string sys = std::string(kTileDir) + "/sce_sys";
   make_dirs(sys);
   write_file_atomic(sys + "/param.json", tile_param(port), 0644);
   write_file_atomic(sys + "/icon0.png", std::string_view(reinterpret_cast<const char*>(pt_icon_png), pt_icon_png_len), 0644);
   err = install(kTileTitleId, "/user/app/", nullptr);
-  if (err) throw Error(502, "tile_failed", "sceAppInstUtilAppInstallTitleDir failed", {{"native", native_code(err)}});
+  if (err) {
+    if (!existed) remove_tree(kTileDir);  // files without a registration would only mislead
+    throw Error(502, "tile_failed", "sceAppInstUtilAppInstallTitleDir failed", {{"native", native_code(err)}});
+  }
+  log::info("tile", "sceAppInstUtilAppInstallTitleDir succeeded");
 }
 
 }  // namespace pt::platform

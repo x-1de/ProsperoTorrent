@@ -148,7 +148,8 @@ class Case(unittest.TestCase):
         for f, mb in files:
             p = os.path.join(root, f)
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            open(p, "wb").write(random.randbytes(mb * MB))
+            with open(p, "wb") as out:
+                for _ in range(mb): out.write(random.randbytes(MB))
         return root
 
     def seeder(self, path, *args, n=0):
@@ -268,7 +269,12 @@ class Lifecycle(Case):
         self.assertEqual((t["state"], t["wanted"], t["seeds"]), ("downloading", 9 * MB, 1))
         self.assertGreater(t["downloadRate"], 0)
         self.assertEqual(t["swarmSeeds"], 1)
-        self.assertEqual([(x["host"], x["ok"]) for x in a.get("/api/torrents/" + tid)["trackers"]], [("http://127.0.0.1:%d" % (self.PORT + 3000), True)])
+        trackers = lambda: [(x["host"], x["ok"]) for x in a.get("/api/torrents/" + tid)["trackers"]]
+        for _ in range(30):  # known peers are used before the tracker has answered again
+            if trackers()[0][1]: break
+            time.sleep(.1)
+        self.assertEqual(trackers(), [("http://127.0.0.1:%d" % (self.PORT + 3000), True)])
+        self.assertEqual(tr.events, ["started", "stopped", "started"])  # never "paused": it means that nothing is wanted
         a.post("/api/torrents/%s/pause" % tid)
         a.wait(tid, lambda t: t["state"] == "paused" and t["downloadRate"] == 0)
         time.sleep(1)
@@ -281,7 +287,7 @@ class Lifecycle(Case):
         self.assertGreaterEqual(t["done"], x)
         self.assertFalse(a.get("/api/diagnostics")["previousUnclean"])
         a.post("/api/torrents/%s/resume" % tid)
-        a.wait(tid, lambda t: t["done"] == t["wanted"], 60)
+        a.wait(tid, lambda t: t["wanted"] and t["done"] == t["wanted"], 60)
         for f in ("a.bin", "sub/b.bin"): self.assertEqual(sha(src + "/" + f), sha(a.home + "/downloads/Test Content/" + f))
         self.assertFalse(os.path.exists(a.home + "/downloads/Test Content/c.txt"))
         # a damaged file is found by verification and repaired from the swarm
@@ -318,7 +324,7 @@ class Limits(Case):
         self.assertLess(rate, 1.35 * MB)
         self.assertGreater(rate, 0.4 * MB)
         a.post("/api/settings", {"downloadLimitKib": 0, "maxActiveDownloads": 2})
-        for i in ids: a.wait(i, lambda t: t["done"] == t["wanted"], 40)
+        for i in ids: a.wait(i, lambda t: t["wanted"] and t["done"] == t["wanted"], 40)
 
 
 class Power(Case):
@@ -333,9 +339,29 @@ class Power(Case):
         a.stop(signal.SIGKILL)
         a.start()
         self.assertTrue(a.get("/api/diagnostics")["previousUnclean"])
+        self.assertNotIn("completed Test Content", a.output())
         a.wait(tid, lambda t: t["state"] in ("downloading", "seeding") and t["done"] > MB, 30)
-        a.wait(tid, lambda t: t["done"] == t["wanted"], 80)
+        a.wait(tid, lambda t: t["wanted"] and t["done"] == t["wanted"], 80)
         self.assertEqual(sha(src + "/a.bin"), sha(a.home + "/downloads/Test Content/a.bin"))
+        self.assertEqual(a.output().count("completed Test Content"), 1)
+
+    def test_kill_right_after_the_start(self):
+        a = self.app(1)
+        s = self.seeder(self.content(files=(("a.bin", 4), ("b.bin", 4))), "--limit", 1000000, n=1)
+        tid = self.add(a, s)
+        n = 0
+        for delay in (0, .02, .1, .4):
+            a.post("/api/torrents/%s/start" % tid, {"priorities": [0, 4]})
+            time.sleep(delay)
+            a.stop(signal.SIGKILL)
+            a.start()
+            t = a.wait(tid, lambda t: t["state"] not in ("loading", "checking", "queued"))
+            if t["state"] != "select":  # then the selection has to be the chosen one
+                a.wait(tid, lambda t: t["wanted"] == 4 * MB)
+                break
+            n += 1
+        self.assertLess(n, 4)
+        a.wait(tid, lambda t: t["wanted"] and t["done"] == t["wanted"], 60)
 
 
 class Disk(Case):
@@ -357,7 +383,7 @@ class Disk(Case):
         a.post("/api/torrents/%s/resume" % tid, want="not_enough_space")
         a.set_free(20 << 30)
         a.post("/api/torrents/%s/resume" % tid)
-        a.wait(tid, lambda t: t["done"] == t["wanted"], 40)
+        a.wait(tid, lambda t: t["wanted"] and t["done"] == t["wanted"], 40)
 
 
 class Network(Case):
@@ -378,7 +404,7 @@ class Network(Case):
         time.sleep(2)
         self.assertGreaterEqual(a.torrent(tid)["done"], kept)
         s.start()
-        a.wait(tid, lambda t: t["done"] == t["wanted"], 135)  # silence is noticed after up to two minutes
+        a.wait(tid, lambda t: t["wanted"] and t["done"] == t["wanted"], 135)  # silence is noticed after up to two minutes
         self.assertEqual(sha(src + "/a.bin"), sha(a.home + "/downloads/Test Content/a.bin"))
 
 
@@ -625,7 +651,7 @@ class Robust(Case):
         self.addCleanup(shutil.rmtree, d, True)
         a = App(self.PORT + 3, env={"PT_FAKE_TILE": d})
         self.addCleanup(a.close)
-        param, state = d + "/param.json", lambda: a.get("/api/diagnostics")["tile"]
+        param, state = d + "/param.json", lambda: a.get("/api/diagnostics")["tile"]["state"]
         def restart():
             self.assertEqual(a.stop(), 0)
             a.start()
@@ -657,6 +683,23 @@ class Robust(Case):
             self.assertEqual((state(), a_said("could not add itself")), ("failed", 1))
             os.remove(d + "/fail")
             restart(); settled("added")
+        with self.subTest("a console that does not answer blocks nothing"):
+            os.remove(a.home + "/state/tile.json"); os.remove(param)
+            open(d + "/hang", "w").close()
+            restart(); settled("interrupted")
+            restart(); time.sleep(.5)
+            self.assertEqual(state(), "interrupted")
+            a.post("/api/system/tile", want="tile_timeout")
+            self.assertIn("does not answer", a.get("/api/settings")["tile"]["error"])
+            os.remove(d + "/hang")
+            a.post("/api/system/tile")
+            self.assertEqual(state(), "added")
+        with self.subTest("records of older versions do not stop a new attempt"):
+            for old in ("pending", "failed", "added"):
+                if os.path.exists(param): os.remove(param)
+                self.assertEqual(a.stop(), 0)
+                json.dump({"result": old, "port": a.port, "revision": 1}, open(a.home + "/state/tile.json", "w"))
+                a.start(); settled("added")
         with self.subTest("a registration that ends the program is not repeated"):
             os.remove(a.home + "/state/tile.json"); os.remove(param)
             self.assertEqual(a.stop(), 0)
@@ -665,6 +708,73 @@ class Robust(Case):
             self.assertEqual(p.returncode, 139)
             a.start(); time.sleep(.5)
             self.assertEqual((state(), a.p.poll()), ("interrupted", None))
+
+    def test_drive_without_sparse_files(self):
+        """exFAT: files grow with the data. Growing them at once stops the whole console."""
+        a = App(self.PORT + 4, env={"PT_FAKE_USB_FS": "exFAT"})
+        self.addCleanup(a.close)
+        os.makedirs(a.home + "/usb0")
+        src = self.content(files=(("a.bin", 24), ("b.bin", 12)))
+        s = self.seeder(src, "--limit", 4 * MB, n=4)
+        a.post("/api/settings", {"downloadStorage": "usb0"})
+        tid = self.add(a, s)
+        a.post("/api/torrents/%s/start" % tid)
+        out, checked, end = a.home + "/usb0/ProsperoTorrent/Test Content/", 0, time.time() + 90
+        size = lambda f: os.path.getsize(out + f) if os.path.exists(out + f) else 0
+        while time.time() < end:
+            on_disk, t = size("a.bin") + size("b.bin"), a.torrent(tid)
+            if t["wanted"] and t["done"] == t["wanted"]: break
+            if on_disk:
+                self.assertLess(on_disk, t["done"] + 10 * MB)
+                checked += t["done"] < 20 * MB
+            time.sleep(.1)
+        self.assertGreater(checked, 10)
+        self.assertTrue(a.torrent(tid)["careful"])
+        for f in ("a.bin", "b.bin"):
+            self.assertEqual(sha(src + "/" + f), sha(out + f))
+            self.assertGreaterEqual(os.stat(out + f).st_blocks * 512, os.path.getsize(out + f))
+        # and the files survive a restart and a full check
+        self.assertEqual(a.stop(), 0)
+        a.start()
+        a.post("/api/torrents/%s/recheck" % tid)
+        a.wait(tid, lambda t: t["verified"] > 0)
+
+    def test_no_far_writes(self):
+        """On exFAT one block from the end of a file would fill the whole file with zeros first."""
+        a = App(self.PORT + 6, env={"PT_FAKE_USB_FS": "exFAT"})
+        self.addCleanup(a.close)
+        os.makedirs(a.home + "/usb0")
+        a.post("/api/settings", {"downloadStorage": "usb0"})
+        src = self.content(files=(("a.bin", 300),))
+        s = self.seeder(src, "--limit", 40 * MB, n=6)
+        tid = self.add(a, s)
+        a.post("/api/torrents/%s/start" % tid)
+        out, worst, end = a.home + "/usb0/ProsperoTorrent/Test Content/a.bin", 0, time.time() + 90
+        while time.time() < end:
+            on_disk, t = os.path.getsize(out) if os.path.exists(out) else 0, a.torrent(tid)
+            worst = max(worst, on_disk - t["done"])
+            if t["wanted"] and t["done"] == t["wanted"]: break
+            time.sleep(.05)
+        self.assertEqual(t["done"], t["wanted"])
+        self.assertLess(worst, 100 * MB)  # what is requested from one fast peer and on the way to the drive
+        self.assertEqual(sha(src + "/a.bin"), sha(out))
+
+    def test_fat32_file_size(self):
+        a = App(self.PORT + 5, env={"PT_FAKE_USB_FS": "FAT32"})
+        self.addCleanup(a.close)
+        os.makedirs(a.home + "/usb0")
+        a.post("/api/settings", {"downloadStorage": "usb0"})
+        piece, n = 16 << 20, 256
+        info = b"d5:filesld6:lengthi1048576e4:pathl5:a.bineed6:lengthi%de4:pathl5:b.bineee4:name1:x12:piece lengthi%de6:pieces%d:" % (n * piece - MB, piece, n * 20) + b"x" * (n * 20) + b"e"
+        tid = a.post("/api/torrents/file", raw=b"d4:info" + info + b"e")["id"]
+        a.post("/api/torrents/%s/start" % tid)
+        big = b"d6:lengthi%de4:name1:y12:piece lengthi%de6:pieces%d:" % (n * piece, piece, n * 20) + b"x" * (n * 20) + b"e"
+        tid = a.post("/api/torrents/file", raw=b"d4:info" + big + b"e")["id"]
+        a.post("/api/torrents/%s/start" % tid, want="file_too_big")
+        a.post("/api/settings", {"downloadStorage": "internal"})
+        a.post("/api/torrents/%s/remove" % tid)
+        tid = a.post("/api/torrents/file", raw=b"d4:info" + big + b"e")["id"]
+        a.post("/api/torrents/%s/start" % tid)
 
     def test_usb_drive_removed(self):
         a = self.app(2)
@@ -680,7 +790,7 @@ class Robust(Case):
         time.sleep(1)
         self.assertFalse(os.path.exists(a.home + "/usb0"))
         os.rename(a.home + "/gone", a.home + "/usb0")
-        a.wait(tid, lambda t: t["done"] == t["wanted"], 60)
+        a.wait(tid, lambda t: t["wanted"] and t["done"] == t["wanted"], 60)
         self.assertEqual(sha(src + "/a.bin"), sha(a.home + "/usb0/ProsperoTorrent/Test Content/a.bin"))
 
 
