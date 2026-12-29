@@ -695,10 +695,10 @@ class Robust(Case):
             a.post("/api/system/tile")
             self.assertEqual(state(), "added")
         with self.subTest("records of older versions do not stop a new attempt"):
-            for old in ("pending", "failed", "added"):
+            for old, rev in (("pending", 1), ("failed", 1), ("added", 1), ("added", 2), ("failed", 2)):
                 if os.path.exists(param): os.remove(param)
                 self.assertEqual(a.stop(), 0)
-                json.dump({"result": old, "port": a.port, "revision": 1}, open(a.home + "/state/tile.json", "w"))
+                json.dump({"result": old, "port": a.port, "revision": rev}, open(a.home + "/state/tile.json", "w"))
                 a.start(); settled("added")
         with self.subTest("a registration that ends the program is not repeated"):
             os.remove(a.home + "/state/tile.json"); os.remove(param)

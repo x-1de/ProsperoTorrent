@@ -33,6 +33,7 @@ static const char *const k_optional[][2] = {
     {"libSceSystemService.sprx", "sceSystemServicePowerTick"},
     {"libSceAppInstUtil.sprx", "sceAppInstUtilInitialize"},
     {"libSceAppInstUtil.sprx", "sceAppInstUtilAppInstallTitleDir"},
+    {"libSceAppInstUtil.sprx", "sceAppInstUtilAppInstallAll"},
 };
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 

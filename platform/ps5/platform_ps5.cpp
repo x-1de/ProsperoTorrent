@@ -8,8 +8,10 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 extern "C" {
 #include <ps5/kernel.h>
@@ -55,6 +57,23 @@ std::string native_code(int err) {
   std::snprintf(s, sizeof(s), "0x%08X", unsigned(err));
   return s;
 }
+
+unsigned firmware_major() {
+  uint32_t v = kernel_get_fw_version();
+  return (v >> 24) & 0xff;
+}
+
+// The SDK's dlsym misses some exports; Payload Manager and websrv find them by NID.
+template <typename F>
+F* installer_fn(const char* name, const char* nid) {
+  if (F* f = sys<F>("libSceAppInstUtil.sprx", name)) return f;
+  uint32_t handle = 0;
+  intptr_t f = kernel_dynlib_handle(-1, "libSceAppInstUtil.sprx", &handle) == 0 ? kernel_dynlib_resolve(-1, handle, nid) : 0;
+  log::info("tile", f ? std::string(name) + " found by its number" : std::string(name) + " is not available");
+  return reinterpret_cast<F*>(f);
+}
+
+bool install_ok(int err) { return err == 0 || unsigned(err) == 0x80990002u; }  // 0x80990002: already registered
 
 struct NotifyRequest { char useless1[45]; char message[3075]; };  // layout as used by ps5-payload-dev/elfldr and websrv
 }  // namespace
@@ -132,42 +151,61 @@ bool open_browser(const std::string& url) {
 }
 
 bool tile_supported() { return true; }
-int tile_timeout() { return 20; }
+int tile_timeout() { return 45; }  // AppInstallAll on newer firmware can take longer than one title
 bool tile_present() { return exists(std::string(kTileDir) + "/sce_sys/param.json") || exists("/user/appmeta/PTOR00001/param.json"); }
 
 void install_tile(int port) {
-  // The installer library needs libSceIpmi and the user and system services. The console
-  // does not load them for a payload; without them this library hangs or fails to load.
-  // Same order as in Payload Manager, websrv and Transmission for PS5.
-  if (!::dlopen("libSceIpmi.sprx", RTLD_LAZY)) log::warn("tile", "libSceIpmi is not available");
-  user_service();
-  if (!::dlopen("libSceSystemService.sprx", RTLD_LAZY)) log::warn("tile", "libSceSystemService is not available");
+  // The installer talks to the user, the network and, on some firmware, PSN. A payload
+  // starts without those modules; without them the library hangs or the call fails.
+  // Same chain as Payload Manager and other homebrew launchers.
+  static const char* const kSupport[] = {"libSceIpmi.sprx", "libSceSsl.sprx", "libSceHttp2.sprx",
+                                         "libSceNetCtl.sprx", "libSceSystemService.sprx"};
+  for (const char* lib : kSupport)
+    if (!::dlopen(lib, RTLD_LAZY)) log::warn("tile", std::string(lib) + " is not available");
+  static auto* user_init = sys<int(int*)>("libSceUserService.sprx", "sceUserServiceInitialize");
+  int priority = 256;
+  if (user_init) user_init(&priority);  // "already initialized" is fine
+  else user_service();
+  static auto* net_init = sys<int()>("libSceNetCtl.sprx", "sceNetCtlInit");
+  if (net_init) net_init();
+
   static auto* init = sys<int()>("libSceAppInstUtil.sprx", "sceAppInstUtilInitialize");
-  static auto* install = [] {
-    using F = int(const char*, const char*, void*);
-    if (F* f = sys<F>("libSceAppInstUtil.sprx", "sceAppInstUtilAppInstallTitleDir")) return f;
-    // the SDK's dlsym misses some exports; Payload Manager and websrv find it this way
-    uint32_t handle = 0;
-    intptr_t f = kernel_dynlib_handle(-1, "libSceAppInstUtil.sprx", &handle) == 0 ? kernel_dynlib_resolve(-1, handle, "Wudg3Xe3heE") : 0;
-    log::info("tile", f ? "found the function by its number" : "the function has no known number either");
-    return reinterpret_cast<F*>(f);
-  }();
-  if (!init || !install) throw Error(501, "tile_unsupported", "this firmware has no application installer the program can use");
+  static auto* install_dir = installer_fn<int(const char*, const char*, void*)>("sceAppInstUtilAppInstallTitleDir", "Wudg3Xe3heE");
+  static auto* install_all = installer_fn<int(void*)>("sceAppInstUtilAppInstallAll", "+scQA5stvjs");
+  // Firmware 12.00 and later no longer offer a usable per-title call. ShadowMountPlus,
+  // Payload Manager and other launchers then register every staged folder with AppInstallAll.
+  unsigned fw = firmware_major();
+  bool batch = fw >= 12 || !install_dir;
+  if (!init || (batch ? !install_all && !install_dir : !install_dir))
+    throw Error(501, "tile_unsupported", "this firmware has no application installer the program can use");
+
   static bool ready = false;  // once per process; the callers hold a lock
   int err = ready ? 0 : init();
   if (err) throw Error(502, "tile_failed", "sceAppInstUtilInitialize failed", {{"native", native_code(err)}});
   ready = true;
   bool existed = exists(kTileDir);
-  std::string sys = std::string(kTileDir) + "/sce_sys";
-  make_dirs(sys);
-  write_file_atomic(sys + "/param.json", tile_param(port), 0644);
-  write_file_atomic(sys + "/icon0.png", std::string_view(reinterpret_cast<const char*>(pt_icon_png), pt_icon_png_len), 0644);
-  err = install(kTileTitleId, "/user/app/", nullptr);
-  if (err) {
-    if (!existed) remove_tree(kTileDir);  // files without a registration would only mislead
-    throw Error(502, "tile_failed", "sceAppInstUtilAppInstallTitleDir failed", {{"native", native_code(err)}});
+  std::string sysdir = std::string(kTileDir) + "/sce_sys";
+  make_dirs(sysdir);
+  write_file_atomic(sysdir + "/param.json", tile_param(port), 0644);
+  write_file_atomic(sysdir + "/icon0.png", std::string_view(reinterpret_cast<const char*>(pt_icon_png), pt_icon_png_len), 0644);
+
+  const char* how = "sceAppInstUtilAppInstallTitleDir";
+  if (batch && install_all) {
+    how = "sceAppInstUtilAppInstallAll";
+    err = install_all(nullptr);
+  } else {
+    err = install_dir(kTileTitleId, "/user/app/", nullptr);
+    if (!install_ok(err) && install_all) {
+      log::warn("tile", std::string(how) + " failed (" + native_code(err) + "), trying AppInstallAll");
+      how = "sceAppInstUtilAppInstallAll";
+      err = install_all(nullptr);
+    }
   }
-  log::info("tile", "sceAppInstUtilAppInstallTitleDir succeeded");
+  if (!install_ok(err)) {
+    if (!existed) remove_tree(kTileDir);  // files without a registration would only mislead
+    throw Error(502, "tile_failed", std::string(how) + " failed", {{"native", native_code(err)}});
+  }
+  log::info("tile", std::string(how) + " succeeded");
 }
 
 }  // namespace pt::platform

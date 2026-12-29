@@ -13,7 +13,7 @@ namespace pt {
 namespace {
 // Raise it when the tile changes, or when registering it works differently: every start
 // then tries once more, whatever the older version recorded.
-const int kRevision = 2;
+const int kRevision = 3;
 
 // The console's installer service can fail to answer. Waits for it on another thread and
 // gives up after a while; that thread then stays behind, which costs nothing else.
