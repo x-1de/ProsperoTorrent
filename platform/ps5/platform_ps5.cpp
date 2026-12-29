@@ -1,11 +1,15 @@
 #include "platform/platform.hpp"
 
 #include <dlfcn.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/param.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <cstdint>
@@ -148,6 +152,45 @@ bool open_browser(const std::string& url) {
   if (!user_service()) return false;
   static auto* launch = sys<int(const char*, void*)>("libSceSystemService.sprx", "sceSystemServiceLaunchWebBrowser");
   return launch && launch(url.c_str(), nullptr) == 0;
+}
+
+bool elf_loader_ready() {
+  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return false;
+  timeval tv{1, 0};
+  ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(9021);
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  bool ok = ::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0;
+  ::close(fd);
+  return ok;
+}
+
+void launch_payload(const std::string& path) {
+  std::string elf = read_file(path, 32 << 20);
+  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) throw Error(502, "update_failed", "cannot reach the ELF loader");
+  timeval tv{5, 0};
+  ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(9021);
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
+    ::close(fd);
+    throw Error(502, "update_failed", "the ELF loader is not running");
+  }
+  size_t off = 0;
+  while (off < elf.size()) {
+    ssize_t n = ::send(fd, elf.data() + off, elf.size() - off, 0);
+    if (n <= 0) { ::close(fd); throw Error(502, "update_failed", "the ELF loader did not take the new program"); }
+    off += size_t(n);
+  }
+  ::shutdown(fd, SHUT_WR);
+  ::close(fd);
+  log::info("update", "sent the new program to the ELF loader");
 }
 
 bool tile_supported() { return true; }

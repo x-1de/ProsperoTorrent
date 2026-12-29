@@ -794,6 +794,48 @@ class Robust(Case):
         self.assertEqual(sha(src + "/a.bin"), sha(a.home + "/usb0/ProsperoTorrent/Test Content/a.bin"))
 
 
+class Update(Case):
+    PORT = 21900
+
+    def test_github_update_installs_without_usb(self):
+        elf = b"\x7fELF" + b"\0" * 60
+        digest = hashlib.sha256(elf).hexdigest()
+        folder = tempfile.mkdtemp(prefix="ptupd-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        marker = folder + "/relaunched"
+
+        class Releases(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_GET(self):
+                host = "http://127.0.0.1:%d" % self.server.server_address[1]
+                if self.path == "/releases/latest":
+                    body = json.dumps({"tag_name": "v9.9.9", "body": "test", "html_url": host, "assets": [
+                        {"name": "ProsperoTorrent.elf", "browser_download_url": host + "/ProsperoTorrent.elf"},
+                        {"name": "SHA256SUMS", "browser_download_url": host + "/SHA256SUMS"}]}).encode()
+                elif self.path == "/SHA256SUMS":
+                    body = ("%s  ProsperoTorrent.elf\n" % digest).encode()
+                elif self.path == "/ProsperoTorrent.elf":
+                    body = elf
+                else:
+                    self.send_error(404); return
+                self.send_response(200); self.send_header("Content-Type", "application/octet-stream"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Releases)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        a = App(self.PORT, env={"PT_UPDATE_API": "http://127.0.0.1:%d/releases/latest" % srv.server_address[1], "PT_UPDATE_RELAUNCH": marker})
+        self.addCleanup(a.close)
+        checked = a.post("/api/update/check")
+        self.assertEqual((checked["available"], checked["latest"]), (True, "9.9.9"))
+        try:
+            a.post("/api/update/install")
+        except OSError:
+            pass
+        a.p.wait(timeout=15)
+        self.assertEqual(open(a.home + "/ProsperoTorrent.elf", "rb").read(), elf)
+        self.assertEqual(open(marker).read(), a.home + "/ProsperoTorrent.elf")
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     BUILD = os.path.abspath(args.pop(0))

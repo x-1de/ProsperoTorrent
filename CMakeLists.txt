@@ -66,10 +66,11 @@ add_library(ptcore STATIC
   installer/zip.cpp installer/elf_check.cpp installer/installer.cpp
   networking/auth.cpp networking/server.cpp
   diagnostics/log.cpp diagnostics/run_state.cpp
-  platform/common/lan.cpp platform/common/tile.cpp core/media_tile.cpp ${PLATFORM_SOURCES}
+  platform/common/lan.cpp platform/common/tile.cpp core/media_tile.cpp core/update.cpp ${PLATFORM_SOURCES}
   "${GEN}/assets.cpp" "${GEN}/blobs.cpp")
 target_include_directories(ptcore PUBLIC "${CMAKE_SOURCE_DIR}")
 target_include_directories(ptcore SYSTEM PUBLIC "${PT_WORK}/include")
+target_compile_definitions(ptcore PUBLIC CPPHTTPLIB_OPENSSL_SUPPORT)
 target_compile_options(ptcore PRIVATE -Wall -Wextra)
 set_source_files_properties(storage/gap_guard.cpp PROPERTIES COMPILE_DEFINITIONS _FILE_OFFSET_BITS=64)
 # libtorrent's writes go through storage/gap_guard.cpp

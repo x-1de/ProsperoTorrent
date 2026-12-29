@@ -11,6 +11,7 @@
 
 #include "config/config.hpp"
 #include "core/media_tile.hpp"
+#include "core/update.hpp"
 #include "core/version.hpp"
 #include "diagnostics/log.hpp"
 #include "diagnostics/run_state.hpp"
@@ -79,7 +80,8 @@ static int run() {
     Installer installer(state, platform::homebrew_dir(), config);
     Auth auth(state + "/sessions.json");
     MediaTile tile(state);
-    Services services{config, engine, installer, auth, run_state, tile, [](const std::string& r) { std::lock_guard<std::mutex> l(g_mu); g_quit = r; }};
+    Updater updater(state);
+    Services services{config, engine, installer, auth, run_state, tile, updater, [](const std::string& r) { std::lock_guard<std::mutex> l(g_mu); g_quit = r; }};
     auto web = std::make_unique<WebServer>(services);
     web->start();
 
@@ -131,6 +133,19 @@ static int run() {
     RunState::stage("stopping");
     web.reset();
     engine.stop();
+    std::string next = updater.relaunch_path();
+    if (!next.empty()) {
+      try {
+        platform::launch_payload(next);
+        run_state.end(reason);
+        log::info("app", "started the updated program");
+        log::close();
+        return 0;
+      } catch (const std::exception& e) {
+        log::error("update", e.what());
+        platform::notify(PT_NAME " was updated. Start it again from Payload Manager.");
+      }
+    }
   }
   run_state.end(reason);
   platform::notify(PT_NAME " stopped");

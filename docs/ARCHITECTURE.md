@@ -71,3 +71,4 @@ JSON. Изменения — только `POST` с cookie сессии, `Origin
 | `GET`, `POST /api/settings` | настройки |
 | `GET /api/diagnostics`, `/export` | диагностика |
 | `POST /api/system/tile`, `quit` | плитка, остановка |
+| `GET /api/update`; `POST /api/update/check`, `install` | проверка и установка выпуска с GitHub |

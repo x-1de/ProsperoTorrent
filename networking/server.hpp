@@ -6,6 +6,7 @@
 
 #include "config/config.hpp"
 #include "core/media_tile.hpp"
+#include "core/update.hpp"
 #include "diagnostics/run_state.hpp"
 #include "installer/installer.hpp"
 #include "networking/auth.hpp"
@@ -20,6 +21,7 @@ struct Services {
   Auth& auth;
   RunState& run;
   MediaTile& tile;
+  Updater& update;
   std::function<void(const std::string&)> quit;
 };
 

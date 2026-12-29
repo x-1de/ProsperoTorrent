@@ -115,7 +115,7 @@ function confirmDialog(title, text, label, fn, danger) {
 
 /* ---- state and routing ---- */
 const TABS = ["dashboard", "downloads", "completed", "installer", "files", "settings", "diagnostics", "about"];
-let tab = "dashboard", overview = null, online = true, session = {}, view = null, timer = 0, access = null;
+let tab = "dashboard", overview = null, online = true, session = {}, view = null, timer = 0, access = null, updateInfo = null;
 const history60 = { down: [], up: [] };
 const DONE = ["completed", "seeding"];
 const isDone = x => DONE.includes(x.state) || (x.wanted > 0 && x.done === x.wanted && x.state !== "select" && x.state !== "metadata");
@@ -161,7 +161,12 @@ function drawStatus() {
   const count = { downloads: overview.torrents.filter(x => !isDone(x)).length, completed: overview.torrents.filter(isDone).length };
   for (const k of ["downloads", "completed"]) { const b = $("tab-" + k).querySelector(".badge"); b.hidden = !count[k]; b.textContent = count[k]; }
   const safe = overview.safeMode && c.paused;
-  if (safe !== !!$("notice").firstChild) $("notice").replaceChildren(...(safe ? [h("div", { class: "notice" }, t("safe.text"), btn(t("safe.go"), () => api("/api/engine/paused", { paused: false })))] : []));
+  const upd = !safe && updateInfo && updateInfo.available;
+  const key = safe ? "safe" : upd ? "upd:" + updateInfo.latest : "";
+  if ($("notice").dataset.key !== key) {
+    $("notice").dataset.key = key;
+    $("notice").replaceChildren(...(safe ? [h("div", { class: "notice" }, t("safe.text"), btn(t("safe.go"), () => api("/api/engine/paused", { paused: false })))] : upd ? [h("div", { class: "notice" }, t("upd.banner", { version: updateInfo.latest }), btn(t("upd.open"), () => go("settings")))] : []));
+  }
 }
 
 /* ---- torrent cards ---- */
@@ -445,6 +450,7 @@ const VIEWS = {
       const r = await api("/api/settings");
       access = await api("/api/auth/devices");
       if (tab !== "settings") return;
+      try { updateInfo = await api("/api/update"); } catch (_) {}
       const s = r.settings;
       const save = (k, v, el) => act(async () => { const x = await api("/api/settings", { [k]: v() }); Object.assign(s, x.settings); toast(t(x.restartRequired ? "set.restart" : "set.saved")); if (k === "language") { setLang(s.language); drawRail(); go("settings"); } })().finally(() => { if (el.type === "number") el.value = s[k]; });
       const label = (k, input, check) => h("label", { class: "field" + (check ? " check" : "") }, h("span", {}, t("s." + k), I18N.en["s." + k + ".hint"] && h("div", { class: "dim small" }, t("s." + k + ".hint"))), input);
@@ -460,11 +466,14 @@ const VIEWS = {
         h("div", { class: "stack" }, group("set.downloads", pick("downloadStorage", stores), text("downloadSubfolder"), num("reserveMb"), num("downloadLimitKib"), num("uploadLimitKib"), num("maxActiveDownloads"), num("maxActiveSeeds"), num("seedRatioPercent")),
           group("set.system", pick("language", [["auto", t("s.language.auto")], ["en", "English"], ["ru", "Русский"]]), num("maxUnpackedGb"), num("memoryLimitMb"), pick("diskBackend", [["pread", t("s.diskBackend.pread")], ["posix", t("s.diskBackend.posix")]]),
             session.platform === "ps5" && h("div", { class: "field" }, h("span", {}, t("sys.tile"), h("div", { class: "dim small" }, t("sys.tileText")), h("div", { class: "small " + (r.tile.state === "added" ? "good" : r.tile.error ? "bad" : "dim") }, t("sys.tile." + r.tile.state), r.tile.error && ": " + r.tile.error)), btn(t("sys.tileAdd"), async () => { try { await api("/api/system/tile", {}); toast(t("sys.tileDone")); } finally { go("settings"); } })),
+            h("div", { class: "field" }, h("span", {}, t("upd.title"), h("div", { class: "dim small" }, t("upd.text"))), h("div", { class: "small dim", id: "upd-state" }, t("upd.current", { version: session.version || "" })),
+              h("div", { class: "row" }, btn(t("upd.check"), async () => { updateInfo = await api("/api/update/check", {}); drawUpdate(updateInfo); }), btn(t("upd.install"), async () => confirmDialog(t("upd.install"), t("upd.ready", { version: (updateInfo && updateInfo.latest) || "" }), t("upd.install"), async () => { toast(t("upd.installing", { version: updateInfo.latest })); const x = await api("/api/update/install", {}); clearTimeout(timer); toast(t(x.loader ? "upd.restart" : "upd.manual")); })))),
             h("div", { class: "field" }, h("span", {}, t("sys.quit"), h("div", { class: "dim small" }, t("sys.quitText"))), btn(t("sys.quit"), async () => confirmDialog(t("sys.quit"), t("sys.quitText"), t("a.confirm"), async () => { await api("/api/system/quit", {}); clearTimeout(timer); toast(t("sys.stopped")); }, true), "danger")))),
         h("div", { class: "stack" }, group("set.network", num("maxConnections"), num("torrentPort"), flag("dht"), flag("pex"), flag("lsd"), flag("upnp"), pick("encryption", ["enabled", "forced", "disabled"].map(v => [v, t("s.encryption." + v)]))),
           group("set.access", flag("lanAccess"), num("webPort"), h("div", { class: "field" }, h("span", {}, t("dev.code"), h("div", {}, code)), btn(t("dev.new"), async () => { code.textContent = (await api("/api/auth/code", {})).code; })),
             h("h3", {}, t("dev.title")), h("div", { class: "list" }, access.devices.map(d => h("div", { class: "item" }, h("span", { class: "grow" }, d.device, h("span", { class: "dim small" }, " · " + (d.current ? t("dev.this") : t("dev.seen", { date: date(d.seen) })))),
               d.current ? btn(t("logout"), async () => { await api("/api/auth/logout", {}); boot(true); }) : btn(t("dev.revoke"), async () => { await api("/api/auth/revoke", { key: d.key }); go("settings"); }, "danger"))))))));
+      drawUpdate(updateInfo);
     })().catch(e => toast(errorText(e), true));
   },
   diagnostics(root) {
@@ -513,6 +522,14 @@ async function boot(signedOut) {
   go("dashboard");
   await refresh();
   focusView();
+  api("/api/update/check", {}).then(x => { updateInfo = x; drawStatus(); }).catch(() => {});
+}
+function drawUpdate(u) {
+  const el = $("upd-state");
+  if (!el || !u) return;
+  el.replaceChildren(t("upd.current", { version: u.current || session.version || "" }), u.latest ? " · " + t("upd.latest", { version: u.latest }) : "", h("div", { class: u.available ? "good" : "dim" }, t(u.available ? "upd.ready" : "upd.none", { version: u.latest || "" })));
+  const install = el.parentElement && el.parentElement.querySelectorAll("button")[1];
+  if (install) install.disabled = !u.available;
 }
 Nav.on({
   back() {

@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "config/config.hpp"
+#include "core/update.hpp"
 #include "core/util.hpp"
 #include "diagnostics/log.hpp"
 #include "diagnostics/run_state.hpp"
@@ -230,6 +231,15 @@ TEST_CASE("ELF inspection") {
   } else {
     MESSAGE("PT_PS5_ELF is not set, PS5 payload recognition was not tested");
   }
+}
+
+TEST_CASE("release versions and SHA256SUMS") {
+  CHECK(version_newer("0.1.5", "0.1.4"));
+  CHECK(version_newer("v0.2.0", "0.1.9"));
+  CHECK_FALSE(version_newer("0.1.1", "0.1.5"));
+  CHECK_FALSE(version_newer("0.1.5", "0.1.5"));
+  CHECK(sums_hash("aa" + std::string(62, 'b') + "  ProsperoTorrent.elf\n", "ProsperoTorrent.elf") == "aa" + std::string(62, 'b'));
+  CHECK(sums_hash("deadbeef  other\n", "ProsperoTorrent.elf").empty());
 }
 
 TEST_CASE("homebrew names") {

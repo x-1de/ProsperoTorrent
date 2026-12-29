@@ -308,6 +308,13 @@ struct WebServer::Impl {
     });
     post("/api/system/tile", [this](auto&, auto&) { s.tile.add(s.config.get().web_port); return json{{"ok", true}}; });
     post("/api/system/quit", [this](auto&, auto&) { s.quit("requested in the interface"); return json{{"ok", true}}; });
+    get("/api/update", [this](auto&, auto&) { return s.update.status(); });
+    post("/api/update/check", [this](auto&, auto&) { return s.update.check(); });
+    post("/api/update/install", [this](auto&, auto&) {
+      json r = s.update.install();
+      s.quit("update");
+      return r;
+    });
   }
 };
 

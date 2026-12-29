@@ -30,6 +30,8 @@ void set_thread_name(const char* name);
 void keep_awake();                        // resets the idle timer while downloading
 bool open_browser(const std::string& url);
 std::vector<std::string> lan_addresses();
+bool elf_loader_ready();                  // true when a new ELF can be started on this machine
+void launch_payload(const std::string& path);  // starts a verified ELF after this process stops serving
 
 // Tile in the console's Media section that opens the web UI. Registered through the
 // system's own installer service. core/media_tile decides when.

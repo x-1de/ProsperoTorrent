@@ -59,6 +59,11 @@ bool open_browser(const std::string&) { return false; }
 bool tile_supported() { return std::getenv("PT_FAKE_TILE") != nullptr; }
 int tile_timeout() { return 2; }
 bool tile_present() { return tile_supported() && exists(std::string(std::getenv("PT_FAKE_TILE")) + "/param.json"); }
+bool elf_loader_ready() { return std::getenv("PT_UPDATE_RELAUNCH") != nullptr; }
+void launch_payload(const std::string& path) {
+  if (const char* m = std::getenv("PT_UPDATE_RELAUNCH")) write_file_atomic(m, path);
+}
+
 void install_tile(int port) {
   if (!tile_supported()) throw Error(501, "not_supported", "the tile exists only on the PS5");
   std::string dir = std::getenv("PT_FAKE_TILE");
